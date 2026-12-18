@@ -80,6 +80,7 @@ import com.example.multiplayer.authStateFlow
 import com.example.multiplayer.signOutUserSession
 import com.example.ui.theme.MyApplicationTheme
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import java.io.ByteArrayInputStream
@@ -106,6 +107,24 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun KeretaTerorApp(onExitApp: () -> Unit) {
   val context = LocalContext.current
+  val firebaseReady =
+    remember(context) {
+      try {
+        FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
+      } catch (_: Exception) {
+        false
+      }
+    }
+
+  if (!firebaseReady) {
+    KeretaTerorHost(
+      viewModel = null,
+      onSignOut = {},
+      onExitApp = onExitApp,
+    )
+    return
+  }
+
   val scope = rememberCoroutineScope()
   val credentialManager = remember(context) { CredentialManager.create(context) }
   val currentUser by Firebase.auth.authStateFlow().collectAsStateWithLifecycle(
@@ -232,7 +251,7 @@ private class GameAssetWebViewClient(
 private class GameJsBridge(
   private val context: Context,
   private val hostView: View,
-  private val viewModel: MultiplayerViewModel,
+  private val viewModel: MultiplayerViewModel?,
   private val onSignOut: () -> Unit,
   private val onReady: () -> Unit,
 ) {
@@ -281,41 +300,43 @@ private class GameJsBridge(
   }
 
   @JavascriptInterface
-  fun getMultiplayerStateJson(): String = viewModel.multiplayerJsonFlow.value
+  fun getMultiplayerStateJson(): String =
+    viewModel?.multiplayerJsonFlow?.value
+      ?: OFFLINE_MP_STATE_JSON
 
   @JavascriptInterface
   fun createCoopRoom() {
-    hostView.post { viewModel.createRoom() }
+    hostView.post { viewModel?.createRoom() }
   }
 
   @JavascriptInterface
   fun joinCoopRoom(code: String) {
-    hostView.post { viewModel.joinRoom(code) }
+    hostView.post { viewModel?.joinRoom(code) }
   }
 
   @JavascriptInterface
   fun startCoopRoom() {
-    hostView.post { viewModel.startMatch() }
+    hostView.post { viewModel?.startMatch() }
   }
 
   @JavascriptInterface
   fun leaveCoopRoom() {
-    hostView.post { viewModel.leaveRoom() }
+    hostView.post { viewModel?.leaveRoom() }
   }
 
   @JavascriptInterface
   fun pushSelfPlayerJson(json: String) {
-    hostView.post { viewModel.syncSelfFromJson(json) }
+    hostView.post { viewModel?.syncSelfFromJson(json) }
   }
 
   @JavascriptInterface
   fun pushHostWorldJson(json: String) {
-    hostView.post { viewModel.syncHostWorldFromJson(json) }
+    hostView.post { viewModel?.syncHostWorldFromJson(json) }
   }
 
   @JavascriptInterface
   fun pushCoopActionJson(json: String) {
-    hostView.post { viewModel.syncGuestActionFromJson(json) }
+    hostView.post { viewModel?.syncGuestActionFromJson(json) }
   }
 
   @JavascriptInterface
@@ -332,10 +353,13 @@ private class GameJsBridge(
   }
 }
 
+private const val OFFLINE_MP_STATE_JSON =
+  """{"firebaseConfigured":false,"selfUid":"","displayName":"Pemburu (Offline)","activeRoomId":null,"busy":false,"error":null,"room":null,"players":[]}"""
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun KeretaTerorHost(
-  viewModel: MultiplayerViewModel,
+  viewModel: MultiplayerViewModel?,
   onSignOut: () -> Unit,
   onExitApp: () -> Unit,
 ) {
@@ -344,7 +368,13 @@ fun KeretaTerorHost(
   var showExitDialog by remember { mutableStateOf(false) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-  val multiplayerJson by viewModel.multiplayerJsonFlow.collectAsStateWithLifecycle()
+  val multiplayerJson =
+    if (viewModel != null) {
+      val collected by viewModel.multiplayerJsonFlow.collectAsStateWithLifecycle()
+      collected
+    } else {
+      OFFLINE_MP_STATE_JSON
+    }
 
   LaunchedEffect(Unit) {
     kotlinx.coroutines.delay(2500)
@@ -461,7 +491,7 @@ fun KeretaTerorHost(
                   "window.__setSafeInsets && window.__setSafeInsets($safeTopDp,$safeBottomDp,$safeLeftDp,$safeRightDp);",
                   null,
                 )
-                val quoted = JSONObject.quote(viewModel.multiplayerJsonFlow.value)
+                val quoted = JSONObject.quote(viewModel?.multiplayerJsonFlow?.value ?: OFFLINE_MP_STATE_JSON)
                 evaluateJavascript(
                   "window.__onMultiplayerState && window.__onMultiplayerState($quoted);",
                   null,

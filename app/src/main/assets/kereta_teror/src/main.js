@@ -48,6 +48,7 @@ const state = {
 };
 
 const mp = {
+  firebaseConfigured: true,
   active: false,
   isHost: false,
   selfUid: '',
@@ -427,7 +428,21 @@ function refreshCoopLobbyUi() {
   const errEl = document.getElementById('coop-error-msg');
   const btnCreate = document.getElementById('btn-coop-create');
   const btnJoin = document.getElementById('btn-coop-join');
+  const btnSignOut = document.getElementById('btn-signout');
 
+  if (!mp.firebaseConfigured) {
+    btnSignOut.classList.add('hidden');
+    entryPanel.classList.remove('hidden');
+    lobbyPanel.classList.add('hidden');
+    btnCreate.disabled = true;
+    btnJoin.disabled = true;
+    btnCreate.textContent = '🌐 Co-Op (Butuh Konfigurasi Firebase)';
+    errEl.textContent = 'APK ini berjalan dalam mode Solo/Offline karena google-services.json belum ditambahkan di GitHub Secrets. Kamu tetap bisa main Solo penuh!';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  btnSignOut.classList.remove('hidden');
   btnCreate.disabled = mp.busy;
   btnJoin.disabled = mp.busy;
   btnCreate.textContent = mp.busy ? '⏳ Memproses Room...' : '🌐 Buat Room Co-Op';
@@ -480,6 +495,7 @@ window.__onMultiplayerState = (payload) => {
     const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
     if (!data) return;
 
+    mp.firebaseConfigured = data.firebaseConfigured !== false;
     mp.selfUid = data.selfUid || mp.selfUid;
     mp.displayName = data.displayName || mp.displayName;
     mp.activeRoomId = data.activeRoomId || null;

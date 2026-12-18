@@ -24,17 +24,52 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare Keystore & Android SDK 36
+      - name: Prepare Config, Keystore & Android SDK 36
         shell: bash
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -s debug.keystore ] && [ -s debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          set -euo pipefail
+
+          # Ensure .env exists for Secrets Gradle Plugin
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
           fi
-          if [ ! -s debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+
+          # Restore debug.keystore from GitHub Secret or committed base64, else generate fallback
+          if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "Restoring debug.keystore from GitHub Secret DEBUG_KEYSTORE_BASE64"
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore
+          elif [ ! -s debug.keystore ] && [ -s debug.keystore.base64 ]; then
+            echo "Restoring debug.keystore from debug.keystore.base64"
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+          elif [ ! -s debug.keystore ]; then
+            echo "::warning::debug.keystore tidak ditemukan di repo/secrets. Membuat keystore sementara (Login Google membutuhkan SHA-1 yang terdaftar)."
+            keytool -genkeypair -keystore debug.keystore -storepass android \
               -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
               -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
+
+          # Restore app/google-services.json from GitHub Secret when available
+          if [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
+            echo "Restoring app/google-services.json from GitHub Secret GOOGLE_SERVICES_JSON"
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+
+          # If google-services.json is absent (e.g. stripped during GitHub export),
+          # provide a CI-only resource placeholder so compilation succeeds in Solo/Offline mode.
+          if [ ! -s app/google-services.json ]; then
+            echo "::warning::app/google-services.json tidak ditemukan. APK akan dibuild dalam mode Solo/Offline. Tambahkan secret GOOGLE_SERVICES_JSON dan DEBUG_KEYSTORE_BASE64 di GitHub untuk mengaktifkan Login Google & Co-Op."
+            mkdir -p app/src/main/res/values
+            cat > app/src/main/res/values/google_services_ci_fallback.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="default_web_client_id" translatable="false"></string>
+          </resources>
+          EOF
+          fi
+
           chmod +x gradlew
 
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -47,10 +82,12 @@ jobs:
           if [ -n "$SDKMANAGER" ]; then
             set +o pipefail
             yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+            set -o pipefail
             "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-36.1" "build-tools;36.0.0" \
-              || "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-36" "build-tools;36.0.0" \
-              || true
+              || "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-36" "build-tools;36.0.0"
           fi
+          echo "Installed Android SDK platforms:"
+          ls -la "$SDK_DIR/platforms" || true
 
       - name: Build Kereta Teror 3D APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace --console=plain -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
@@ -70,7 +107,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v1.0.${{ github.run_number }}"
-          gh release create "$TAG" Kereta-Teror-3D.apk \
-            --latest \
-            --title "Kereta Teror 3D APK v1.0.${{ github.run_number }}" \
-            --notes "Ketuk file Kereta-Teror-3D.apk di bawah untuk mengunduh langsung dan memasang game di HP Android."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Kereta-Teror-3D.apk --clobber
+          else
+            gh release create "$TAG" Kereta-Teror-3D.apk \
+              --latest \
+              --title "Kereta Teror 3D APK v1.0.${{ github.run_number }}" \
+              --notes "Ketuk file Kereta-Teror-3D.apk di bawah untuk mengunduh langsung dan memasang game di HP Android."
+          fi
